@@ -217,12 +217,30 @@ function _make_constructor(struct_name, type_params, type_params_full, lines, co
     args = map(x -> x.args, field_lines)
     vars = first.(args)
     var_types = last.(args)
-    constructor_params = _get_constructor_params(type_params, type_params_full, var_types)
-    new_params = _strip_super(type_params_full)
-
     if length(type_params) == length(type_params_full) && all(type_params .== type_params_full)
         return Expr(:block)
-    elseif length(constructor_params) == 0
+    end
+
+    constructor_params = _get_constructor_params(type_params, var_types)
+    inferred_params = _get_inferred_constructor_params(type_params, type_params_full, var_types)
+    new_params = _strip_super(type_params_full)
+
+    inferred_ctor = _constructor_expr(
+        struct_name, inferred_params, field_lines, type_params_full, new_params, vars
+    )
+    if constructor_params == inferred_params
+        return inferred_ctor
+    end
+    explicit_ctor = _constructor_expr(
+        struct_name, constructor_params, field_lines, type_params_full, new_params, vars
+    )
+    return Expr(:block, inferred_ctor, explicit_ctor)
+end
+
+function _constructor_expr(
+        struct_name, constructor_params, field_lines, type_params_full, new_params, vars
+    )
+    if isempty(constructor_params)
         return :(
             function $struct_name($(field_lines...)) where {$(type_params_full...)}
                 return new{$(new_params...)}($(vars...))
@@ -239,26 +257,83 @@ end
 
 
 # Get the parameters that are unmatched to variables and need to be annotated in the constructor
-function _get_constructor_params(type_params, type_params_full, var_types)
-    subparams = _get_subparams(type_params_full)
+function _get_constructor_params(type_params, var_types)
+    subparams = _get_subparams(type_params)
     type_params = _strip_super(type_params)
     var_types = [subparams; _strip_super(var_types)]
     return setdiff(type_params, var_types)
 end
 
 
+const _NONBINDING_TYPE_HEADS = (:Union, :Vararg, :NTuple)
+const _NONBINDING_TYPE_OBJECTS = (Union, Vararg, NTuple)
+
+function _is_nonbinding_head(head)
+    if head isa Symbol
+        return head in _NONBINDING_TYPE_HEADS
+    elseif head isa GlobalRef
+        return head.name in _NONBINDING_TYPE_HEADS && (head.mod === Base || head.mod === Core)
+    elseif head isa Expr && head.head === :. && length(head.args) == 2
+        mod, name = head.args
+        return mod in (:Base, :Core) && name isa QuoteNode && name.value in _NONBINDING_TYPE_HEADS
+    else
+        return head in _NONBINDING_TYPE_OBJECTS
+    end
+end
+
+function _extract_matched_params!(params::Vector{Symbol}, x)
+    if x isa Symbol
+        push!(params, x)
+    elseif x isa Union{Tuple, AbstractVector}
+        for el in x
+            _extract_matched_params!(params, el)
+        end
+    elseif x isa Expr
+        if x.head === :curly
+            _is_nonbinding_head(x.args[1]) && return params
+            for i in 2:length(x.args)
+                _extract_matched_params!(params, x.args[i])
+            end
+        elseif x.head === :(<:) && length(x.args) == 1
+            _extract_matched_params!(params, x.args[1])
+        end
+    end
+    return params
+end
+_extract_matched_params(x) = _extract_matched_params!(Symbol[], x)
+
+function _get_inferred_subparams!(params::Vector{Symbol}, x)
+    if x isa Union{Tuple, AbstractVector}
+        for el in x
+            _get_inferred_subparams!(params, el)
+        end
+    elseif x isa Expr
+        if x.head === :curly
+            _extract_matched_params!(params, x)
+        elseif x.head === :(<:)
+            _get_inferred_subparams!(params, x.args[2:end])
+        end
+    end
+    return params
+end
+_get_inferred_subparams(x) = _get_inferred_subparams!(Symbol[], x)
+
+# Return the shortest prefix of type_params covering every parameter not bound by field types.
+function _get_inferred_constructor_params(type_params, type_params_full, var_types)
+    matched = Set{Symbol}(_get_inferred_subparams(type_params_full))
+    for vt in var_types
+        union!(matched, _extract_matched_params(vt))
+    end
+    stripped_params = _strip_super(type_params)
+    last_unmatched = findlast(p -> !(p in matched), stripped_params)
+    return last_unmatched === nothing ? Any[] : stripped_params[1:last_unmatched]
+end
+
+
 # Strip supertype annotations
 _strip_super(x) = x
 _strip_super(x::Union{Tuple, AbstractVector}) = vcat(_strip_super.(x)...)
-function _strip_super(x::Expr)
-    if x.head == :(<:)
-        return x.args[1]
-    elseif x.head == :curly
-        return vcat((_strip_super(y) for y in x.args[2:end])...)
-    else
-        return x
-    end
-end
+_strip_super(x::Expr) = x.head == :(<:) ? x.args[1] : x
 
 
 # Get the subparameters of supertypes of subtype parameters (sorry)
