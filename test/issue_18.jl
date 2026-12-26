@@ -158,7 +158,7 @@ end
         UnboundArgsCheck.SubBoundNTuple{0, Float64, Tuple{}, Symbol}
     @test typeof(UnboundArgsCheck.VecUnion{Float64}(Union{Nothing, Float64}[nothing], 1)) ===
         UnboundArgsCheck.VecUnion{Float64, Int}
-    @test typeof(UnboundArgsCheck.PairUnion{Int, Float64}(Pair{Int, Union{Nothing, Float64}}(1 => nothing), :a)) ===
+    @test typeof(UnboundArgsCheck.PairUnion{Int, Float64}(Pair{Int, Union{Nothing, Float64}}(1, nothing), :a)) ===
         UnboundArgsCheck.PairUnion{Int, Float64, Symbol}
     @test typeof(UnboundArgsCheck.SupT{Float64}(Any[1.0], :a)) ===
         UnboundArgsCheck.SupT{Float64, Symbol}
